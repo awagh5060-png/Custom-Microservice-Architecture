@@ -17,6 +17,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
+        "jwt.secret=" + TestTokens.SECRET,
         "spring.kafka.bootstrap-servers=${spring.embedded.kafka.brokers}",
         "spring.mongodb.uri=${GATEKEEPER_MONGODB_TEST_URI:mongodb://localhost:27017/gatekeeper_analytics_test}",
         "analytics.kafka.retry-interval-ms=50" })

@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(properties = {
+        "jwt.secret=" + TestTokens.SECRET,
         "spring.kafka.bootstrap-servers=${spring.embedded.kafka.brokers}",
         "spring.mongodb.uri=${GATEKEEPER_MONGODB_TEST_URI:mongodb://localhost:27017/gatekeeper_analytics_test}" })
 @EmbeddedKafka(partitions = 1, topics = "gateway-access-events")
