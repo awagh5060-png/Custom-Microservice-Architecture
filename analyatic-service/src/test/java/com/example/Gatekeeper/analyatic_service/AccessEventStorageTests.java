@@ -69,6 +69,7 @@ class AccessEventStorageTests {
         send(json("no-status").replace("\"status\":201,", ""));
         send(json("text-status").replace("201", "\"201\""));
         send(json("bad-time").replace(OCCURRED_AT.toString(), "yesterday"));
+        send(json("huge-time").replace(OCCURRED_AT.toString(), "+1000000000-01-01T00:00:00Z"));
         sendMarkerAndAwait();
 
         assertEquals(1, repository.count());

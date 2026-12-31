@@ -57,10 +57,13 @@ public class AccessEventListener {
                     || !occurredAt.isString()) {
                 return null;
             }
+            Instant time = Instant.parse(occurredAt.stringValue());
+            // MongoDB holds dates as milliseconds. Failing here skips the message instead of retrying it forever.
+            time.toEpochMilli();
             return new AccessEvent(eventId.stringValue(), organizationId.longValue(), routeId.stringValue(),
                     method.stringValue(), status.intValue(), durationMs.longValue(),
-                    Instant.parse(occurredAt.stringValue()));
-        } catch (JacksonException | DateTimeParseException exception) {
+                    time);
+        } catch (JacksonException | DateTimeParseException | ArithmeticException exception) {
             return null;
         }
     }
