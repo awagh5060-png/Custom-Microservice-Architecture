@@ -1,10 +1,17 @@
 package com.example.Gatekeeper.smart_gateway_service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -23,9 +30,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -35,6 +44,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.example.Gatekeeper.smart_gateway_service.client.ManagementApiClient;
 import com.example.Gatekeeper.smart_gateway_service.dto.GatewayRoute;
 import com.example.Gatekeeper.smart_gateway_service.dto.HeaderRule;
+import com.example.Gatekeeper.smart_gateway_service.event.AccessEvent;
+import com.example.Gatekeeper.smart_gateway_service.event.AccessEventPublisher;
 import com.example.Gatekeeper.smart_gateway_service.service.RouteRegistry;
 import com.sun.net.httpserver.HttpServer;
 
@@ -51,6 +62,8 @@ class GatewayProxyTests {
 	private ManagementApiClient managementApiClient;
 	@MockitoBean
 	private StringRedisTemplate redisTemplate;
+	@MockitoBean
+	private AccessEventPublisher accessEventPublisher;
 
 	private HttpServer target;
 	private final AtomicInteger calls = new AtomicInteger();
@@ -164,5 +177,125 @@ class GatewayProxyTests {
 		mockMvc.perform(post("/acme/pay").header("Idempotency-Key", "k1").content("99"))
 				.andExpect(status().is(422));
 		assertEquals(1, calls.get());
+	}
+
+	// every request on a matched route must produce exactly one event
+	private List<AccessEvent> events(int requests) {
+		ArgumentCaptor<AccessEvent> captor = ArgumentCaptor.forClass(AccessEvent.class);
+		verify(accessEventPublisher, times(requests)).publish(captor.capture());
+		return captor.getAllValues();
+	}
+
+	private List<Integer> statuses(int requests) {
+		return events(requests).stream().map(AccessEvent::status).toList();
+	}
+
+	@Test
+	void recordsSuccessfulRequest() throws Exception {
+		mockMvc.perform(get("/acme/orders/1")).andExpect(status().isCreated());
+
+		AccessEvent event = events(1).get(0);
+		assertEquals(201, event.status());
+		assertEquals(1L, event.organizationId());
+		assertEquals("open", event.routeId());
+		assertEquals("GET", event.method());
+		assertTrue(event.durationMs() >= 0);
+		assertTrue(!event.eventId().isBlank());
+	}
+
+	@Test
+	void eventIdIgnoresCorrelationId() throws Exception {
+		mockMvc.perform(get("/acme/orders/1").header("X-Correlation-ID", "same"));
+		mockMvc.perform(get("/acme/orders/1").header("X-Correlation-ID", "same"));
+
+		List<AccessEvent> events = events(2);
+		assertNotEquals(events.get(0).eventId(), events.get(1).eventId());
+	}
+
+	@Test
+	void recordsMethodNotAllowed() throws Exception {
+		mockMvc.perform(delete("/acme/orders/1"));
+
+		assertEquals(List.of(405), statuses(1));
+	}
+
+	@Test
+	void recordsTimeout() throws Exception {
+		mockMvc.perform(get("/acme/orders/slow"));
+
+		assertEquals(List.of(504), statuses(1));
+	}
+
+	@Test
+	void recordsConnectFailure() throws Exception {
+		GatewayRoute unreachable = route("down", "/acme/down", false, null);
+		unreachable.setTargetBaseUrl("http://127.0.0.1:1");
+		// Windows takes about two seconds to refuse a connection
+		unreachable.setResponseTimeoutMs(10000);
+		routeRegistry.replaceAll(List.of(unreachable));
+
+		mockMvc.perform(get("/acme/down"));
+
+		assertEquals(List.of(502), statuses(1));
+	}
+
+	@Test
+	void recordsRateLimitAndRedisFailure() throws Exception {
+		routeRegistry.replaceAll(List.of(route("limited", "/acme/limited", false, 1)));
+		when(redisTemplate.execute(any(RedisScript.class), any(List.class), eq("60")))
+				.thenReturn("2:42")
+				.thenThrow(new RedisConnectionFailureException("down"));
+
+		mockMvc.perform(get("/acme/limited"));
+		mockMvc.perform(get("/acme/limited"));
+
+		assertEquals(List.of(429, 503), statuses(2));
+	}
+
+	@Test
+	void recordsIdempotencyOutcomes() throws Exception {
+		routeRegistry.replaceAll(List.of(route("pay", "/acme/pay", true, null)));
+
+		mockMvc.perform(post("/acme/pay").content("10"));
+		mockMvc.perform(post("/acme/pay").header("Idempotency-Key", "k1").content("10"));
+		mockMvc.perform(post("/acme/pay").header("Idempotency-Key", "k1").content("10"));
+		mockMvc.perform(post("/acme/pay").header("Idempotency-Key", "k1").content("99"));
+
+		assertEquals(List.of(400, 201, 201, 422), statuses(4));
+	}
+
+	@Test
+	void recordsIdempotencyConflict() throws Exception {
+		routeRegistry.replaceAll(List.of(route("pay", "/acme/pay/**", true, null)));
+
+		mockMvc.perform(post("/acme/pay/slow").header("Idempotency-Key", "k1").content("10"));
+		mockMvc.perform(post("/acme/pay/slow").header("Idempotency-Key", "k1").content("10"));
+
+		assertEquals(List.of(504, 409), statuses(2));
+	}
+
+	@Test
+	void recordsTooLargeBody() throws Exception {
+		mockMvc.perform(post("/acme/orders").content(new byte[10 * 1024 * 1024 + 1]));
+
+		assertEquals(List.of(413), statuses(1));
+	}
+
+	@Test
+	void recordsUnexpectedError() {
+		GatewayRoute broken = route("broken", "/acme/broken", false, null);
+		broken.setAllowedMethods(null);
+		routeRegistry.replaceAll(List.of(broken));
+
+		assertThrows(Exception.class, () -> mockMvc.perform(get("/acme/broken")));
+
+		assertEquals(List.of(500), statuses(1));
+	}
+
+	@Test
+	void noEventForUnknownRoute() throws Exception {
+		mockMvc.perform(get("/nobody/x")).andExpect(status().isNotFound());
+
+		verifyNoInteractions(accessEventPublisher);
 	}
 }

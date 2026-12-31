@@ -3,6 +3,8 @@ package com.example.Gatekeeper.smart_gateway_service.service;
 import com.example.Gatekeeper.smart_gateway_service.dto.GatewayErrorResponse;
 import com.example.Gatekeeper.smart_gateway_service.dto.GatewayRoute;
 import com.example.Gatekeeper.smart_gateway_service.dto.HeaderRule;
+import com.example.Gatekeeper.smart_gateway_service.event.AccessEvent;
+import com.example.Gatekeeper.smart_gateway_service.event.AccessEventPublisher;
 import com.example.Gatekeeper.smart_gateway_service.exception.GatewayPolicyException;
 import com.example.Gatekeeper.smart_gateway_service.model.CompiledRoute;
 import com.example.Gatekeeper.smart_gateway_service.model.RateLimitResult;
@@ -27,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
 
@@ -46,26 +49,49 @@ public class GatewayService {
     private final RateLimitService rateLimitService;
     private final IdempotencyService idempotencyService;
     private final ProxyClient proxyClient;
+    private final AccessEventPublisher accessEventPublisher;
 
     public GatewayService(RouteRegistry routeRegistry, ObjectMapper objectMapper,
                           RateLimitService rateLimitService, IdempotencyService idempotencyService,
-                          ProxyClient proxyClient) {
+                          ProxyClient proxyClient, AccessEventPublisher accessEventPublisher) {
         this.routeRegistry = routeRegistry;
         this.objectMapper = objectMapper;
         this.rateLimitService = rateLimitService;
         this.idempotencyService = idempotencyService;
         this.proxyClient = proxyClient;
+        this.accessEventPublisher = accessEventPublisher;
     }
 
     public ResponseEntity<byte[]> handle(HttpServletRequest request) {
+        Instant occurredAt = Instant.now();
+        long start = System.nanoTime();
         String correlationId = correlationId(request);
+        Optional<CompiledRoute> match = routeRegistry.find(request.getRequestURI());
+        if (match.isEmpty()) {
+            // belongs to no organization, so there is nothing to record
+            return error(HttpStatus.NOT_FOUND, "No active route matches this request", correlationId,
+                    new HttpHeaders());
+        }
+
+        GatewayRoute route = match.get().route();
+        // stays 500 if handling throws
+        int status = HttpStatus.INTERNAL_SERVER_ERROR.value();
+        try {
+            ResponseEntity<byte[]> response = handleRoute(request, match.get(), correlationId);
+            status = response.getStatusCode().value();
+            return response;
+        } finally {
+            accessEventPublisher.publish(new AccessEvent(UUID.randomUUID().toString(), route.getOrganizationId(),
+                    route.getRouteId(), request.getMethod(), status,
+                    Duration.ofNanos(System.nanoTime() - start).toMillis(), occurredAt));
+        }
+    }
+
+    private ResponseEntity<byte[]> handleRoute(HttpServletRequest request, CompiledRoute match,
+                                               String correlationId) {
+        GatewayRoute route = match.route();
         HttpHeaders policyHeaders = new HttpHeaders();
         try {
-            CompiledRoute match = routeRegistry.find(request.getRequestURI())
-                    .orElseThrow(() -> new GatewayPolicyException(HttpStatus.NOT_FOUND,
-                            "No active route matches this request"));
-            GatewayRoute route = match.route();
-
             if (!route.getAllowedMethods().contains(request.getMethod())) {
                 policyHeaders.set(HttpHeaders.ALLOW, String.join(", ", route.getAllowedMethods()));
                 throw new GatewayPolicyException(HttpStatus.METHOD_NOT_ALLOWED,
