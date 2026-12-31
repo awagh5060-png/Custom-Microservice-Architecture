@@ -33,8 +33,8 @@ The base package is `com.example.Gatekeeper.<service_name>`. The spellings `anal
 
 ## Current state
 
-- **Gateway:** `GET /health`, and every other path is proxied by `service/GatewayService`: route match, allowed methods, per-client rate limit (Redis), `Idempotency-Key` for POST (Redis), header rules, timeout. Proxied routes are public; targets authenticate their own callers. Set `GATEKEEPER_GATEWAY_PASSWORD` to the `gateway-service` password, or no routes load. Rate limiting and idempotency answer 503 without Redis.
-- **Analytics:** only `GET /health`; nothing stores or produces access events yet.
+- **Gateway:** `GET /health`, and every other path is proxied by `service/GatewayService`: route match, allowed methods, per-client rate limit (Redis), `Idempotency-Key` for POST (Redis), header rules, timeout. Each request on a matched route publishes one access event to Kafka from a background thread; events are dropped rather than delaying a request. Proxied routes are public; targets authenticate their own callers. Set `GATEKEEPER_GATEWAY_PASSWORD` to the `gateway-service` password, or no routes load. Rate limiting and idempotency answer 503 without Redis.
+- **Analytics:** `event/AccessEventListener` reads access events from the Kafka topic `gateway-access-events` (`GATEKEEPER_ACCESS_TOPIC`) and stores them in MongoDB (`GATEKEEPER_MONGODB_URI`), one document per event ID. Invalid messages are skipped, and saving is retried until it succeeds. `GET /api/analytics/usage?from=&to=` returns totals per route (default: the last 24 hours) to a `TENANT_ADMIN`, for the organization in the token. `JWT_SECRET` must be set to the same value as in API management, or the service does not start. MongoDB must also be up at startup (index creation).
 
 ## API management
 
@@ -53,7 +53,7 @@ Platform admins manage organizations and their tenant admin under `/api/platform
 
 ## Tests and secrets
 
-- Analytics has only a `contextLoads` test; gateway tests mock Redis and API management. In `api-management-service`, the `@SpringBootTest` tests connect to the local PostgreSQL database and run Flyway against it.
+- Analytics tests use the local MongoDB (database `gatekeeper_analytics_test`, or `GATEKEEPER_MONGODB_TEST_URI`) and embedded Kafka; gateway tests mock Redis and API management. In `api-management-service`, the `@SpringBootTest` tests connect to the local PostgreSQL database and run Flyway against it.
 - The PostgreSQL password comes from the `DB_PASSWORD` environment variable. `api-management-service` needs it to run and to run its `@SpringBootTest` tests. `V3` reads the seeded accounts' BCrypt hashes from `PLATFORM_ADMIN_PASSWORD_HASH` and `GATEWAY_SERVICE_PASSWORD_HASH`; set them before the first migration of a new database, or those accounts cannot log in.
 
 ## Spring Boot 4
