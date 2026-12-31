@@ -4,9 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Gatekeeper is an API gateway platform made of three Spring Boot 4.2.1 services (Java 21, Maven, Lombok). It is at the scaffold stage.
-
-The git root is the parent directory (`D:\FullStack`), which also holds the unrelated `taskflow/` project. Limit git commands to this directory (for example `git status -- .`).
+Gatekeeper is an API gateway platform made of three Spring Boot 4.2.1 services (Java 21, Maven, Lombok). The structure follows the Coder Army course project (github.com/adityatandon15/Spring-Framework-Full-Course).
 
 ## Commands
 
@@ -29,33 +27,33 @@ No linter or formatter is configured. Maven uses `JAVA_HOME` (JDK 21); the `java
 | `api-management-service` | Control plane: organizations, users, route configuration, audit | 8082 | PostgreSQL `gatekeeper_management`, Flyway, Kafka |
 | `analyatic-service` | Analytics | 8081 | MongoDB, Kafka |
 
-All three include Spring Security and the OAuth2 resource server starter. No Kafka producers or consumers exist yet, and nothing connects the services.
+All three include Spring Security and the OAuth2 resource server starter. The gateway loads active routes from API management (`GET /api/gateway/routes`, as `gateway-service`) at startup, every 30 seconds, and on each Kafka event on `gateway-configuration-events`. `compose.yaml` starts Redis, Kafka and MongoDB.
 
 The base package is `com.example.Gatekeeper.<service_name>`. The spellings `analyatic` (directory, package, class), `HeathResponse`, `responceDto` (package) and `managment` (migration file names) are in the code as written.
 
 ## Current state
 
-- **Gateway:** the only endpoint is `GET /health`, built from the `info.app.*` properties. `SecurityConfig` permits it and requires authentication for everything else, with no authentication mechanism configured, so other requests are rejected.
-- **Analytics:** only the application class; no `SecurityConfig`, so Spring Security defaults apply.
+- **Gateway:** `GET /health`, and every other path is proxied by `service/GatewayService`: route match, allowed methods, per-client rate limit (Redis), `Idempotency-Key` for POST (Redis), header rules, timeout. Proxied routes are public; targets authenticate their own callers. Set `GATEKEEPER_GATEWAY_PASSWORD` to the `gateway-service` password, or no routes load. Rate limiting and idempotency answer 503 without Redis.
+- **Analytics:** only `GET /health`; nothing stores or produces access events yet.
 
 ## API management
 
 Layered as `controller` → `service` → `repository` → `entity`, with DTOs in `dto/requestDto` and `dto/responceDto`. `GET /health` (includes a database check), `POST /api/auth/login` and `/error` are public.
 
-- **Tokens are issued but not accepted.** Login returns an HS256 JWT (issuer `gatekeeper-api-management`, subject = username, claims `role` and `organizationId`). There is no `JwtDecoder` and no `oauth2ResourceServer` setup, so no other endpoint can be reached with that token.
+- **Tokens:** login returns an HS256 JWT (issuer `gatekeeper-api-management`, subject = username, claims `role` and `organizationId`). Send it as `Authorization: Bearer <token>`. `security/SecurityConfig` checks the signature, expiry and issuer, and maps `role` to `ROLE_<role>`. A token stays valid until it expires, even if the user is disabled in the meantime.
 - The signing key comes from `JWT_SECRET` (at least 32 bytes). Without it a random key is generated at each start.
 - **Organizations at login:** `TENANT_ADMIN` needs an `ACTIVE` organization. The seeded `platform-admin` and `gateway-service` accounts (`V3`) have none, and their tokens carry no `organizationId`.
 - Login failures are thrown as `ResponseStatusException` (401 bad credentials, 403 inactive organization). Keep `/error` permitted, or every error status turns into an empty 403.
 - Roles are rows seeded by `V2`: `PLATFORM_ADMIN`, `TENANT_ADMIN`, `GATEWAY_SERVICE`.
 
-Only organizations, roles and users are mapped to entities. The rest of the schema (`db/migration/V1`) describes the intended domain: each organization owns routes, identified by `(organization_id, route_id)`, with allowed methods, header rules, rate limit, timeout, idempotency flag, versioned configuration snapshots and audit records. `organization_id` is unique in `management_users`, so an organization has at most one user.
+Platform admins manage organizations and their tenant admin under `/api/platform/organizations`. Tenant admins manage their own organization and routes under `/api/tenant/**`; the tenant always comes from the token (`service/TenantContext`). Every change writes an audit record, and route changes also write a configuration version. A route's `pathPattern` must start with `/<organization slug>/`. An organization has at most one user (`organization_id` is unique in `management_users`).
 
 - Hibernate is set to `ddl-auto=validate`: Flyway owns the schema, and entities must match it.
 - Migrations are PostgreSQL SQL, named `V<version>__<description>.sql` (two underscores; other names are silently skipped). Do not edit an existing migration, which fails Flyway's checksum validation once applied; add the next one (`V4__`).
 
 ## Tests and secrets
 
-- The gateway and analytics have only a `contextLoads` test. In `api-management-service`, the `@SpringBootTest` tests connect to the local PostgreSQL database and run Flyway against it.
+- Analytics has only a `contextLoads` test; gateway tests mock Redis and API management. In `api-management-service`, the `@SpringBootTest` tests connect to the local PostgreSQL database and run Flyway against it.
 - The PostgreSQL password comes from the `DB_PASSWORD` environment variable. `api-management-service` needs it to run and to run its `@SpringBootTest` tests. `V3` reads the seeded accounts' BCrypt hashes from `PLATFORM_ADMIN_PASSWORD_HASH` and `GATEWAY_SERVICE_PASSWORD_HASH`; set them before the first migration of a new database, or those accounts cannot log in.
 
 ## Spring Boot 4
