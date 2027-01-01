@@ -1,9 +1,9 @@
+
 package com.example.Gatekeeper.api_management_service.service;
 
 import java.time.Instant;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
@@ -11,13 +11,10 @@ import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
 
 import com.example.Gatekeeper.api_management_service.dto.requestDto.LoginRequestDto;
 import com.example.Gatekeeper.api_management_service.dto.responceDto.LoginResponseDto;
 import com.example.Gatekeeper.api_management_service.entity.ManagementUser;
-import com.example.Gatekeeper.api_management_service.entity.Organization;
 import com.example.Gatekeeper.api_management_service.entity.OrganizationStatus;
 import com.example.Gatekeeper.api_management_service.repository.ManagementUserRepository;
 
@@ -41,13 +38,13 @@ public class AuthenticationService {
         this.expiresInSeconds = expiresInSeconds;
     }
 
-    @Transactional(readOnly = true)
     public LoginResponseDto login(LoginRequestDto loginRequest) {
 
         // 1. Find user by username
         ManagementUser user = managementUserRepository
                 .findByUsername(loginRequest.getUsername())
-                .orElseThrow(AuthenticationService::invalidCredentials);
+                .orElseThrow(() ->
+                        new RuntimeException("Invalid credentials"));
 
         // 2. Check user enabled status and password
         if (!user.isEnabled() ||
@@ -55,25 +52,21 @@ public class AuthenticationService {
                         loginRequest.getPassword(),
                         user.getPasswordHash())) {
 
-            throw invalidCredentials();
+            throw new RuntimeException("Invalid credentials");
         }
 
-        // 3. Check organization status. Only tenant admins must have an organization;
-        // platform and gateway accounts have none.
-        String role = user.getRole().getName();
-        Organization organization = user.getOrganization();
+        // 3. Check organization status
+        if (user.getOrganization() == null ||
+                user.getOrganization().getStatus() != OrganizationStatus.ACTIVE) {
 
-        if (organization == null
-                ? "TENANT_ADMIN".equals(role)
-                : organization.getStatus() != OrganizationStatus.ACTIVE) {
-
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Organization is not active");
+            throw new RuntimeException("Organization is not active");
         }
 
         // 4. Prepare JWT claims
         Instant now = Instant.now();
 
-        Long organizationId = organization == null ? null : organization.getId();
+        String role = user.getRole().getName();
+        Long organizationId = user.getOrganization().getId();
 
         JwtClaimsSet.Builder claimsBuilder = JwtClaimsSet.builder()
                 .issuer("gatekeeper-api-management")
@@ -103,9 +96,5 @@ public class AuthenticationService {
                 role,
                 organizationId
         );
-    }
-
-    private static ResponseStatusException invalidCredentials() {
-        return new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
     }
 }

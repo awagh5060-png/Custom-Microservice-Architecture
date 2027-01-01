@@ -1,14 +1,14 @@
 package com.example.Gatekeeper.api_management_service.dto.responceDto;
 
-import lombok.AllArgsConstructor;
-import lombok.Getter;
+import java.nio.LongBuffer;
 
-@Getter
-@AllArgsConstructor
 public class LoginResponseDto {
     private String token;
     private String tokenType;
+
     private long expiresInSeconds;
-    private String role;
-    private Long organizationId;
+    private String role ; 
+    private Long organizationId ;
+
+    // Getters and setters
 }

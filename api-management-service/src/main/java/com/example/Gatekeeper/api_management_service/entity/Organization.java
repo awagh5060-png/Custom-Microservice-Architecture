@@ -8,7 +8,6 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -19,7 +18,6 @@ import lombok.Setter;
 @NoArgsConstructor
 @AllArgsConstructor
 @Entity
-@Table(name = "organizations")
 public class Organization {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)     
@@ -29,7 +27,7 @@ public class Organization {
     private String slug ; 
 
     @Enumerated(EnumType.STRING)
-    private OrganizationStatus status;
+    private Organization status;
 
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
